@@ -70,6 +70,39 @@ UNDERSTAND_HIDDEN_REQUEST_FIELDS=password,password_confirmation,access_token,sec
 
 If you wish you can publish the configuration file and make desired adjustments. See [Advanced configuration](#advanced-configuration)
 
+### Follow a request across services
+
+Every event gets a `trace_id`. When your services pass it to each other, Understand.io shows everything that happened for one request in a single timeline (the "Trace" tab of an event), even when the services send their events to different projects.
+
+The trace is passed on in the standard [`traceparent`](https://www.w3.org/TR/trace-context/) header:
+
+- **Incoming requests** continue the trace of the caller automatically.
+- **Queued jobs** continue the trace of the request that dispatched them automatically (Laravel 5.7 and newer).
+- **Outgoing requests** made with Laravel's HTTP client include the trace for the hosts you list. Nothing is sent to other hosts.
+
+```
+UNDERSTAND_SERVICE_NAME=checkout
+UNDERSTAND_TRACE_HOSTS=pricing.example.com,*.internal.example.com
+```
+
+`UNDERSTAND_SERVICE_NAME` defaults to `APP_NAME`. For Guzzle, other HTTP clients, or Laravel versions without `Http::globalRequestMiddleware` add the header yourself:
+
+```php
+$client->get($url, ['headers' => \UnderstandTrace::headers()]);
+```
+
+Pages that use `@understandJs` continue the trace of the request that rendered them. To also trace their `fetch` and `XMLHttpRequest` calls, list the hosts (include the host of your own application):
+
+```
+UNDERSTAND_JS_TRACE_HOSTS=www.example.com
+```
+
+> Hosts other than the one of the page must allow the `traceparent` header in their CORS configuration, otherwise browsers block these requests.
+
+Set `UNDERSTAND_TRACE=false` to turn tracing off.
+
+> After upgrading, run `php artisan view:clear`. Views compiled by older versions contain fixed `@understandJs` values.
+
 ### How to send data asynchronously
 
 ##### Async handler

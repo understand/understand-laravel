@@ -26,6 +26,33 @@ return [
     'project_root' => base_path() . DIRECTORY_SEPARATOR,
 
     /**
+     * Name of this service, shown in the request trace
+     */
+    'service_name' => env('UNDERSTAND_SERVICE_NAME', env('APP_NAME')),
+
+    /**
+     * Add a trace id to events, so a request can be followed across services
+     */
+    'trace_enabled' => env('UNDERSTAND_TRACE', true),
+
+    /**
+     * Hosts of your own services that receive the trace id (`traceparent` header)
+     * when they are called with Laravel's HTTP client. Nothing is sent by default.
+     *
+     * Use exact host names or `*.example.com` for all subdomains.
+     */
+    'trace_hosts' => array_filter(array_map('trim', explode(',', (string)env('UNDERSTAND_TRACE_HOSTS', '')))),
+
+    /**
+     * The same for `fetch` and `XMLHttpRequest` calls made by pages that use `@understandJs`.
+     * Include the host of this application to follow its own AJAX requests.
+     *
+     * Hosts other than the one of the page must allow the `traceparent` header (CORS),
+     * otherwise browsers block the requests.
+     */
+    'js_trace_hosts' => array_filter(array_map('trim', explode(',', (string)env('UNDERSTAND_JS_TRACE_HOSTS', '')))),
+
+    /**
      * Collect SQL queries
      */
     'sql_enabled' => env('UNDERSTAND_SQL', true),

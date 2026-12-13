@@ -1,5 +1,6 @@
 <?php namespace Understand\UnderstandLaravel5;
 
+use Illuminate\Container\Container;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Foundation\AliasLoader;
 use Illuminate\Support\Str;
@@ -7,7 +8,6 @@ use Illuminate\Foundation\Application;
 use Blade;
 use Exception;
 use Throwable;
-use Understand\UnderstandLaravel5\Facades\UnderstandJsProvider;
 
 class UnderstandLaravel5ServiceProvider extends ServiceProvider
 {
@@ -40,6 +40,12 @@ class UnderstandLaravel5ServiceProvider extends ServiceProvider
             $this->listenQueryEvents();
         }
 
+        if ($enabled && $this->app['config']->get('understand-laravel.trace_enabled'))
+        {
+            $this->shareTraceWithQueuedJobs();
+            $this->shareTraceWithHttpClient();
+        }
+
         $this->registerBladeDirectives();
 	}
 
@@ -55,50 +61,51 @@ class UnderstandLaravel5ServiceProvider extends ServiceProvider
         {
             Blade::extend(function ($view, $compiler)
             {
-                $configuration = UnderstandJsProvider::getJsConfig();
-
-                $pattern = $compiler->createMatcher('understandJsConfig');
-
-                return preg_replace($pattern, json_encode($configuration), $view);
+                return preg_replace($compiler->createMatcher('understandJsConfig'), $this->compileJsConfig(), $view);
             });
 
             Blade::extend(function ($view, $compiler)
             {
-                $configuration = UnderstandJsProvider::getJsConfig();
-
-                $pattern = $compiler->createMatcher('understandJs');
-
-                $out  = "<script src=\"" . UnderstandJsProvider::getJsBundleUrl() . "\"></script>\r\n";
-                $out .= "<script>\r\n";
-                $out .= "Understand.init(" . json_encode($configuration) . ");\r\n";
-                $out .= "Understand.catchErrors();\r\n";
-                $out .= "</script>";
-
-                return preg_replace($pattern, $out, $view);
+                return preg_replace($compiler->createMatcher('understandJs'), $this->compileJs(), $view);
             });
         }
         else
         {
             Blade::directive('understandJsConfig', function ()
             {
-                $configuration = UnderstandJsProvider::getJsConfig();
-
-                return json_encode($configuration);
+                return $this->compileJsConfig();
             });
 
             Blade::directive('understandJs', function ()
             {
-                $configuration = UnderstandJsProvider::getJsConfig();
-
-                $out  = "<script src=\"" . UnderstandJsProvider::getJsBundleUrl() . "\"></script>\r\n";
-                $out .= "<script>\r\n";
-                $out .= "Understand.init(" . json_encode($configuration) . ");\r\n";
-                $out .= "Understand.catchErrors();\r\n";
-                $out .= "</script>";
-
-                return $out;
+                return $this->compileJs();
             });
         }
+    }
+
+    /**
+     * Blade caches what a directive returns, so the directives return PHP code. Returning
+     * the values would give every visitor the ids of the request that compiled the view.
+     *
+     * @return string
+     */
+    protected function compileJsConfig()
+    {
+        return '<?php echo json_encode(\\Understand\\UnderstandLaravel5\\Facades\\UnderstandJsProvider::getJsConfig()); ?>';
+    }
+
+    /**
+     * @return string
+     */
+    protected function compileJs()
+    {
+        $out  = "<script src=\"<?php echo \\Understand\\UnderstandLaravel5\\Facades\\UnderstandJsProvider::getJsBundleUrl(); ?>\"></script>\r\n";
+        $out .= "<script>\r\n";
+        $out .= "Understand.init(" . $this->compileJsConfig() . ");\r\n";
+        $out .= "Understand.catchErrors();\r\n";
+        $out .= "</script>";
+
+        return $out;
     }
 
 	/**
@@ -113,6 +120,7 @@ class UnderstandLaravel5ServiceProvider extends ServiceProvider
         $this->registerJsProvider();
         $this->registerDataCollector();
         $this->registerTokenProvider();
+        $this->registerTraceProvider();
         $this->registerLogger();
         $this->registerExceptionEncoder();
         $this->registerEventLoggers();
@@ -149,6 +157,7 @@ class UnderstandLaravel5ServiceProvider extends ServiceProvider
             $fieldProvider->setRequest($app['request']);
             $fieldProvider->setEnvironment($app->environment());
             $fieldProvider->setTokenProvider($app['understand.tokenProvider']);
+            $fieldProvider->setTraceProvider($app['understand.traceProvider']);
             $fieldProvider->setDataCollector($app['understand.dataCollector']);
             $fieldProvider->setApp($app);
 
@@ -191,6 +200,31 @@ class UnderstandLaravel5ServiceProvider extends ServiceProvider
         $this->app->singleton('understand.tokenProvider', function()
         {
             return new TokenProvider();
+        });
+    }
+
+    /**
+     * Register trace provider class
+     *
+     * @return void
+     */
+    protected function registerTraceProvider()
+    {
+        $this->app->singleton('understand.traceProvider', function()
+        {
+            return new TraceProvider(function()
+            {
+                // not `$this->app`: Laravel Octane handles every request in a copy of the application
+                $app = Container::getInstance();
+
+                return $app->bound('request') ? $app->make('request') : null;
+            });
+        });
+
+        $this->app->booting(function()
+        {
+            $loader = AliasLoader::getInstance();
+            $loader->alias('UnderstandTrace', 'Understand\UnderstandLaravel5\Facades\UnderstandTrace');
         });
     }
 
@@ -345,24 +379,122 @@ class UnderstandLaravel5ServiceProvider extends ServiceProvider
                 $this->app['events']->listen('illuminate.queue.after', function()
                 {
                     $this->app['understand.tokenProvider']->generate();
+                    $this->app['understand.traceProvider']->start();
                     $this->app['understand.dataCollector']->reset();
                 });
 
                 $this->app['events']->listen('illuminate.queue.failed', function()
                 {
                     $this->app['understand.tokenProvider']->generate();
+                    $this->app['understand.traceProvider']->start();
                     $this->app['understand.dataCollector']->reset();
                 });
             }
             else
             {
-                $this->app['events']->listen('Illuminate\Queue\Events\JobProcessing', function()
+                $this->app['events']->listen('Illuminate\Queue\Events\JobProcessing', function($event)
                 {
                     $this->app['understand.tokenProvider']->generate();
+                    $this->app['understand.traceProvider']->continueTrace($this->getJobTraceparent($event));
                     $this->app['understand.dataCollector']->reset();
                 });
             }
         }
+    }
+
+    /**
+     * Add the current trace to the payload of every queued job, so the job continues it
+     *
+     * @return void
+     */
+    protected function shareTraceWithQueuedJobs()
+    {
+        // available starting from L5.7
+        if ( ! method_exists('Illuminate\Queue\Queue', 'createPayloadUsing'))
+        {
+            return;
+        }
+
+        \Illuminate\Queue\Queue::createPayloadUsing(function()
+        {
+            $app = Container::getInstance();
+
+            if ( ! $app->bound('understand.traceProvider'))
+            {
+                return [];
+            }
+
+            return [TraceProvider::QUEUE_PAYLOAD_KEY => $app->make('understand.traceProvider')->getTraceparent()];
+        });
+    }
+
+    /**
+     * Return the trace added by `shareTraceWithQueuedJobs`
+     *
+     * @param object $event
+     * @return string|null
+     */
+    protected function getJobTraceparent($event)
+    {
+        if ( ! isset($event->job) || ! method_exists($event->job, 'getRawBody'))
+        {
+            return null;
+        }
+
+        $payload = json_decode((string)$event->job->getRawBody(), true);
+
+        if ( ! is_array($payload) || ! isset($payload[TraceProvider::QUEUE_PAYLOAD_KEY]))
+        {
+            return null;
+        }
+
+        return $payload[TraceProvider::QUEUE_PAYLOAD_KEY];
+    }
+
+    /**
+     * Add the trace header to requests sent with Laravel's HTTP client to the configured hosts
+     *
+     * @return void
+     */
+    protected function shareTraceWithHttpClient()
+    {
+        $factoryClass = 'Illuminate\Http\Client\Factory';
+
+        // available starting from L10.14, use `UnderstandTrace::headers()` in older versions
+        if ( ! method_exists($factoryClass, 'globalRequestMiddleware'))
+        {
+            return;
+        }
+
+        // Guzzle is an optional dependency of L10, the HTTP client can not send requests without it
+        if ( ! class_exists('GuzzleHttp\Middleware'))
+        {
+            return;
+        }
+
+        $register = function($factory)
+        {
+            $factory->globalRequestMiddleware(function($request)
+            {
+                $app = Container::getInstance();
+                $hosts = (array)$app['config']->get('understand-laravel.trace_hosts');
+
+                // keep the header if the application (or another tracer) already added one
+                if ($request->hasHeader(TraceProvider::HEADER) || ! TraceProvider::hostMatches($request->getUri()->getHost(), $hosts))
+                {
+                    return $request;
+                }
+
+                return $request->withHeader(TraceProvider::HEADER, $app['understand.traceProvider']->getTraceparent());
+            });
+        };
+
+        if ($this->app->resolved($factoryClass) && $this->app->isShared($factoryClass))
+        {
+            $register($this->app->make($factoryClass));
+        }
+
+        $this->app->afterResolving($factoryClass, $register);
     }
 
     /**
@@ -473,6 +605,7 @@ class UnderstandLaravel5ServiceProvider extends ServiceProvider
             'understand.exceptionLogger',
             'understand.eventLogger',
             'understand.tokenProvider',
+            'understand.traceProvider',
             'understand.dataCollector',
         ];
     }
