@@ -466,6 +466,12 @@ class UnderstandLaravel5ServiceProvider extends ServiceProvider
             return;
         }
 
+        // Guzzle is an optional dependency of L10, the HTTP client can not send requests without it
+        if ( ! class_exists('GuzzleHttp\Middleware'))
+        {
+            return;
+        }
+
         $register = function($factory)
         {
             $factory->globalRequestMiddleware(function($request)
