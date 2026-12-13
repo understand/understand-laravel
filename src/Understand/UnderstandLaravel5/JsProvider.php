@@ -41,15 +41,33 @@ class JsProvider
      */
     public function getJsConfig()
     {
-        return [
+        $context = [
+            'session_id' => UnderstandFieldProvider::getSessionId(),
+            'request_id' => UnderstandFieldProvider::getProcessIdentifier(),
+            'user_id' => UnderstandFieldProvider::getUserId(),
+            'client_ip' => UnderstandFieldProvider::getClientIp()
+        ];
+
+        // the page continues the trace of the request that rendered it
+        if ($traceId = UnderstandFieldProvider::getTraceId())
+        {
+            $context['trace_id'] = $traceId;
+            $context['parent_span_id'] = UnderstandFieldProvider::getSpanId();
+        }
+
+        $configuration = [
             'env' => UnderstandFieldProvider::getEnvironment(),
             'token' => $this->app['config']->get('understand-laravel.token'),
-            'context' => [
-                'session_id' => UnderstandFieldProvider::getSessionId(),
-                'request_id' => UnderstandFieldProvider::getProcessIdentifier(),
-                'user_id' => UnderstandFieldProvider::getUserId(),
-                'client_ip' => UnderstandFieldProvider::getClientIp()
-            ]
+            'context' => $context
         ];
+
+        $traceHosts = array_values((array)$this->app['config']->get('understand-laravel.js_trace_hosts'));
+
+        if ($traceId && $traceHosts)
+        {
+            $configuration['traceHosts'] = $traceHosts;
+        }
+
+        return $configuration;
     }
 }

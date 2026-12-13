@@ -36,6 +36,10 @@ class FieldProvider
         'getEnvironment',
         'getFromSession',
         'getProcessIdentifier',
+        'getTraceId',
+        'getSpanId',
+        'getParentSpanId',
+        'getServiceName',
         'getUserId',
         'getGroupId',
         'getLaravelVersion',
@@ -74,6 +78,13 @@ class FieldProvider
      * @var UniqueProcessIdentifier
      */
     protected $tokenProvider;
+
+    /**
+     * Trace provider
+     *
+     * @var TraceProvider
+     */
+    protected $traceProvider;
 
     /**
      * Current environment
@@ -179,6 +190,16 @@ class FieldProvider
     public function setTokenProvider(TokenProvider $tokenProvider)
     {
         $this->tokenProvider = $tokenProvider;
+    }
+
+    /**
+     * Set trace provider
+     *
+     * @param TraceProvider $traceProvider
+     */
+    public function setTraceProvider(TraceProvider $traceProvider)
+    {
+        $this->traceProvider = $traceProvider;
     }
 
     /**
@@ -714,6 +735,78 @@ class FieldProvider
     protected function getProcessIdentifier()
     {
         return $this->tokenProvider->getToken();
+    }
+
+    /**
+     * Return the id shared by all services that take part in the same request journey
+     *
+     * @param array $log
+     * @return string|null
+     */
+    protected function getTraceId(array $log = [])
+    {
+        return $this->getTraceValue('trace_id', 'getTraceId', $log);
+    }
+
+    /**
+     * Return the id of the work done by this service
+     *
+     * @param array $log
+     * @return string|null
+     */
+    protected function getSpanId(array $log = [])
+    {
+        return $this->getTraceValue('span_id', 'getSpanId', $log);
+    }
+
+    /**
+     * Return the id of the work that triggered this service
+     *
+     * @param array $log
+     * @return string|null
+     */
+    protected function getParentSpanId(array $log = [])
+    {
+        return $this->getTraceValue('parent_span_id', 'getParentSpanId', $log);
+    }
+
+    /**
+     * Return the name of this service
+     *
+     * @param array $log
+     * @return string|null
+     */
+    protected function getServiceName(array $log = [])
+    {
+        if (isset($log['service_name']))
+        {
+            return $log['service_name'];
+        }
+
+        return $this->app ? $this->app['config']->get('understand-laravel.service_name') : null;
+    }
+
+    /**
+     * Values set by the application itself are never overwritten
+     *
+     * @param string $field
+     * @param string $method
+     * @param array $log
+     * @return string|null
+     */
+    protected function getTraceValue($field, $method, array $log)
+    {
+        if (isset($log[$field]))
+        {
+            return $log[$field];
+        }
+
+        if ( ! $this->traceProvider || ! $this->app || ! $this->app['config']->get('understand-laravel.trace_enabled'))
+        {
+            return null;
+        }
+
+        return $this->traceProvider->{$method}();
     }
 
 }

@@ -73,6 +73,10 @@ class EventLogger
         return [
             'session_id' => 'UnderstandFieldProvider::getSessionId',
             'request_id' => 'UnderstandFieldProvider::getProcessIdentifier',
+            'trace_id' => 'UnderstandFieldProvider::getTraceId',
+            'span_id' => 'UnderstandFieldProvider::getSpanId',
+            'parent_span_id' => 'UnderstandFieldProvider::getParentSpanId',
+            'service_name' => 'UnderstandFieldProvider::getServiceName',
             'user_id' => 'UnderstandFieldProvider::getUserId',
             'env' => 'UnderstandFieldProvider::getEnvironment',
             'url' => 'UnderstandFieldProvider::getUrl',
